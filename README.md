@@ -30,13 +30,15 @@ To publish, set Settings > Pages > Source to GitHub Actions. Every push to `main
 |---|---|
 | `model.ts` | Entry > robots > builds, subsystems and parts, and the one rule that decides what is in a build |
 | `subsystems.ts` | Every input and formula, written once as reusable pieces (motor, rotor) and combined into calculators |
-| `calc.ts` | Works out values on demand: this build's value, then the shared one, then a part's spec, then an assumption |
+| `calc.ts` | Works out values on demand: this build's value, then the shared one, then a part's spec, then an assumption. Also works out result ranges |
 | `rules.ts` | Weight classes, rulesets and the weigh-in check |
 | `library.ts` | Links from robot parts to library parts, flagged changes and revision history |
 | `files.ts` | Saved files and CSV |
 | `units.ts` | Units and arithmetic in number fields. Everything is stored in SI |
 
 `packages/web` is the page, with no framework.
+
+**Motor model:** every motor-driven result goes through `motorModel` in `subsystems.ts`. The motor (kV, resistance, no-load current) and the ESC (current limit, resistance) are separate inputs. To use measured torque curves later, change that one function.
 
 **Add a calculator:** add its type in `model.ts` and an entry in `TYPES` in `subsystems.ts`. The page builds its form, results and formula list from that entry.
 
@@ -56,6 +58,7 @@ The rulebook always wins, and events often change it.
 
 - Weapon energy and tip speed are at full charge with no load, so real figures are lower.
 - Gyro lift covers a steady turn with both sides on the floor, not what happens after a wheel lifts.
+- Motor timing, startup and heating are not modeled.
 - Values marked "assumed" are typical starting points, not measurements.
 - Structural strength is not checked.
 

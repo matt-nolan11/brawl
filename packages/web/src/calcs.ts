@@ -1,4 +1,4 @@
-import { TYPES, crusherStroke, fromSI, inScope, round, unitFor, type CalcNode, type Evaluation, type InputDef, type Kind, type SubsystemType } from '@brawl/engine';
+import { TYPES, baseline, crusherStroke, fromSI, inScope, libraryOf, newId, only, round, unitFor, type CalcNode, type Evaluation, type InputDef, type Kind, type Range, type SubsystemType } from '@brawl/engine';
 import { h, svg, type Child } from './dom.ts';
 import { build, change, evaluation, robot, show, ui, ws } from './state.ts';
 import { button, choiceField, numberField } from './fields.ts';
@@ -15,22 +15,50 @@ export function calcsView(): Child[] {
 }
 function section(ev: Evaluation, n: CalcNode): HTMLElement {
   const type = ev.type(n), metrics = ev.metrics(n), issues = ev.issues(n), heads = type.headline.map((k) => metrics.find((m) => m.def.key === k)).filter((m) => !!m), needs = [...new Set(heads.map((m) => m.needs).filter((x): x is string => !!x))];
+  const ranges = new Map(metrics.map((m) => [m.def.key, m.value === undefined ? undefined : ev.range(n, m.def.key)])), all = ev.inputs(n), hasMotor = !!all.find((d) => d.pick === 'motor') && !!ev.chosen(n, 'motor');
+  // The result with the widest range, for its size, says which value is most worth measuring.
+  const loose = heads.map((m) => ({ m, r: ranges.get(m.def.key) })).filter((x) => x.r?.most && x.m.value).sort((a, b) => (b.r!.high - b.r!.low) / Math.abs(b.m.value!) - (a.r!.high - a.r!.low) / Math.abs(a.m.value!))[0];
+  // Values that come from the chosen parts, and optional ones, sit in their own section.
+  const detail = (d: InputDef) => !!d.from && ['motor', 'esc'].includes(d.from.part) && (ev.resolve(n, d).origin === 'part' || (!!d.optional && ev.resolve(n, d).origin === 'blank'));
+  const main = all.filter((d) => !detail(d)), tucked = all.filter(detail);
   return h('section', { class: 'block calc', 'data-key': `calc-${n.id}`, id: `calc-${n.type}` },
     h('div', { class: 'head' }, h('div', {}, h('h2', {}, n.name), h('p', { class: 'quiet' }, type.about)), n.subsystem && button('Edit', () => show(() => { ui.dialog = { kind: 'subsystem', id: n.id }; }), '', { 'aria-label': `Edit ${n.name}` })),
-    h('dl', { class: 'results' }, heads.map((m) => h('div', { 'data-key': m.def.key }, h('dt', {}, m.def.label), h('dd', { class: m.value === undefined ? 'blank' : '' }, m.value === undefined ? '–' : val(m.value, m.def.kind, 3))))),
+    h('dl', { class: 'results' }, heads.map((m) => h('div', { 'data-key': m.def.key }, h('dt', {}, m.def.label), h('dd', { class: m.value === undefined ? 'blank' : '' }, m.value === undefined ? '–' : val(m.value, m.def.kind, 3)), rangeText(ranges.get(m.def.key), m.def.kind), ev.limitedBy(n, m.def) && m.value !== undefined ? h('dd', { class: 'why' }, `Limited by ${ev.limitedBy(n, m.def)}`) : null))),
+    loose && h('p', { class: 'quiet', 'data-key': 'loose' }, `The widest range here comes from ${loose.r!.most}.`),
     needs.length > 0 && h('p', { class: 'needs', 'data-key': 'needs' }, `To finish this, enter: ${needs.slice(0, 4).join(', ')}${needs.length > 4 ? ` and ${needs.length - 4} more` : ''}.`),
-    ...issues.map((i, k) => h('p', { class: `issue ${i.level}`, 'data-key': `i${k}` }, h('b', {}, i.level === 'fail' ? 'Problem: ' : 'Watch: '), i.text)),
+    ...issues.map((i, k) => h('p', { class: `issue ${i.level}`, 'data-key': `i${k}` }, h('b', {}, i.level === 'fail' ? 'Problem: ' : i.level === 'warn' ? 'Watch: ' : 'Note: '), i.text)),
     n.type === 'gyro' && gyroChart(ev, n), n.type === 'crusher' && crusherChart(ev, n),
-    h('div', { class: 'fields inputs', 'data-key': 'in' }, ev.inputs(n).map((d) => input(ev, n, d))),
-    h('details', { class: 'more', 'data-key': 'all' }, h('summary', {}, 'All results and formulas'), h('div', { class: 'scroll' }, h('table', {}, h('tbody', {}, metrics.map((m) => h('tr', { 'data-key': m.def.key }, h('th', { scope: 'row' }, m.def.label, h('small', {}, m.def.formula)), h('td', { class: 'num' }, m.value === undefined ? h('span', { class: 'quiet' }, `needs ${m.needs}`) : val(m.value, m.def.kind)))))))));
+    h('div', { class: 'fields inputs', 'data-key': 'in' }, main.map((d) => input(ev, n, d))),
+    tucked.length > 0 && h('details', { class: 'more', 'data-key': 'motor' }, h('summary', {}, hasMotor ? 'Motor and ESC values' : 'More motor and ESC values'), h('div', { class: 'fields inputs' }, tucked.map((d) => input(ev, n, d)))),
+    h('details', { class: 'more', 'data-key': 'all' }, h('summary', {}, 'All results and formulas'), h('div', { class: 'scroll' }, h('table', {}, h('tbody', {}, metrics.map((m) => h('tr', { 'data-key': m.def.key }, h('th', { scope: 'row' }, m.def.label, h('small', {}, m.def.formula), ranges.get(m.def.key)?.most && h('small', {}, `Most affected by ${ranges.get(m.def.key)!.most}`)), h('td', { class: 'num' }, m.value === undefined ? h('span', { class: 'quiet' }, `needs ${m.needs}`) : val(m.value, m.def.kind), rangeText(ranges.get(m.def.key), m.def.kind, 'small')))))))));
+}
+function rangeText(r: Range | undefined, kind: Kind, tag = 'dd'): HTMLElement | null {
+  return r ? h(tag, { class: 'range' }, r.open ? `${val(r.low, kind, 3)} or more, or not at all` : `${val(r.low, kind, 3)} to ${val(r.high, kind, 3)}`) : null;
+}
+/** Ties a motor or ESC to the subsystem. Choosing one from the library adds it to the robot as a linked part. */
+function partPicker(ev: Evaluation, n: CalcNode, d: InputDef, id: string, set: (v: string | undefined) => void): HTMLElement {
+  const type = d.pick!, r = robot(), b = build(), list = ev.candidates(n, type), chosen = ev.chosen(n, type), lib = ws.library.filter((l) => l.spec?.type === type && !list.some((p) => libraryOf(ws, p) === l));
+  const pick = (v: string) => change(() => {
+    if (!v.startsWith('lib:')) { set(v || undefined); return; }
+    const l = ws.library.find((x) => x.id === v.slice(4))!, here = ui.thisBuildOnly && r.builds.length > 1, p = { ...structuredClone(l), id: newId(), category: type === 'motor' ? n.id : 'electronics', qty: type === 'motor' || n.type !== 'drive' ? (n.type === 'drive' ? 2 : 1) : 2, enabled: true, scope: here ? only(b.id) : baseline(), library: { id: l.id, changes: {} } };
+    const { revision: _r, history: _h, created: _c, ...part } = p; void _r; void _h; void _c;
+    r.parts.push(part); set(part.id);
+  });
+  const label = (p: { name: string; qty: number }) => (p.qty === 1 ? p.name : `${p.name} (${round(p.qty)})`);
+  return h('div', { class: 'field', 'data-key': id }, h('div', { class: 'label-row' }, h('label', { for: id }, d.label), chosen ? h('button', { type: 'button', class: 'tag reset', onclick: () => show(() => { ui.dialog = { kind: 'part', id: chosen.id }; }) }, 'open part') : null),
+    h('div', { class: 'control' }, h('select', { id, onchange: (e: Event) => pick((e.target as HTMLSelectElement).value) },
+      h('option', { value: '', selected: !chosen }, type === 'motor' ? 'None: type values below' : 'None'), list.map((p) => h('option', { value: p.id, selected: p === chosen }, label(p))),
+      lib.length > 0 && h('optgroup', { label: 'Add from your library' }, lib.map((l) => h('option', { value: `lib:${l.id}` }, l.name))))),
+    !chosen && !list.length && !lib.length ? h('p', { class: 'hint' }, `To list one here, give a part the electrical spec “${type === 'motor' ? 'Motor' : 'ESC'}”.`) : null);
 }
 function input(ev: Evaluation, n: CalcNode, d: InputDef): HTMLElement {
   const got = ev.resolve(n, d), r = robot(), b = build(), id = `in-${n.id}-${d.key}`;
   const store = () => { if (ui.thisBuildOnly && r.builds.length > 1) return (b.inputs[n.id] ??= {}); return n.subsystem ? r.subsystems.find((s) => s.id === n.id)!.inputs : (r.inputs[n.id] ??= {}); };
   const set = (v: number | string | undefined) => { const s = store(); if (v === undefined) delete s[d.key]; else s[d.key] = v; if (!ui.thisBuildOnly && b.inputs[n.id]) delete b.inputs[n.id]![d.key]; };
   const tag = got.origin === 'assumed' && d.kind !== 'choice' ? h('span', { class: 'tag', title: 'A starting value. Replace it with yours.' }, 'assumed')
-    : got.origin === 'part' ? h('span', { class: 'tag part-tag' }, `from ${got.part!.name}`)
+    : got.origin === 'part' ? h('span', { class: 'tag part-tag' }, `from ${got.part!.name}${ev.doubt(n, d) ? `, ${ev.doubt(n, d)!.basis}` : ''}`)
     : got.origin === 'build' ? h('button', { type: 'button', class: 'tag reset', onclick: () => change(() => { delete b.inputs[n.id]![d.key]; }) }, `only ${b.name} · reset`) : d.optional ? h('span', { class: 'tag' }, 'optional') : null;
+  if (d.kind === 'part') return partPicker(ev, n, d, id, set);
   if (d.kind === 'choice') return choiceField({ id, label: d.label, hint: d.hint, tag, value: String(got.value ?? ''), options: d.options!, set });
   return numberField({ id, label: d.label, hint: d.hint, tag, kind: d.kind, value: typeof got.value === 'number' ? got.value : undefined, min: d.min, set });
 }

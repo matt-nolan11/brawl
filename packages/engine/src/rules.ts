@@ -1,5 +1,5 @@
 import { WEAPONS, buildWeight, inScope, lineupBuild, partMass, partsIn, subsystemsIn, type Build, type Entry, type Locomotion, type Robot } from './model.ts';
-import { Evaluation, type Issue } from './calc.ts';
+import { Evaluation } from './calc.ts';
 
 const LB = 0.45359237;
 export interface WeightClass { id: string; label: string; short: string; limit: number; plastic?: boolean }
@@ -23,7 +23,7 @@ export interface Ruleset {
   segments?: Record<string, Record<number, number>>;
   maxRobots?: number;
   multibotNote: string; locomotionNote?: string;
-  nominalVoltage: number; tipSpeed?: { limit: number; label: string; level: Issue['level'] };
+  nominalVoltage: number; tipSpeed?: { limit: number; label: string; level: 'fail' | 'warn' };
   everyRobotArmed?: boolean; moduleShare?: number; walkerMultibot?: boolean;
   notes: string[];
 }

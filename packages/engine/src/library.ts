@@ -1,4 +1,4 @@
-import { newId, type Entry, type LibraryPart, type Part, type PartInfo, type Robot, type Workspace } from './model.ts';
+import { basisOf, newId, type Entry, type LibraryPart, type Part, type PartInfo, type Robot, type Spec, type Workspace } from './model.ts';
 
 /**
  * A robot part is either its own, or a link to a library part.
@@ -56,8 +56,19 @@ export function reviseLibraryPart(lib: LibraryPart, before: PartInfo, base: { re
 export const newLibraryPart = (info: PartInfo): LibraryPart => ({ ...factsOf(info), id: newId(), revision: 1, created: today(), history: [] });
 /** Saves a robot's own part as standard and links the robot to it. */
 export function saveAsStandard(ws: Workspace, part: Part): LibraryPart { const lib = newLibraryPart(part); ws.library.push(lib); part.library = { id: lib.id, changes: {} }; return lib; }
-/** Links an own part to an existing library part. Values that differ stay, as flagged changes. */
-export function linkPart(part: Part, lib: LibraryPart): void { part.library = { id: lib.id, changes: {} }; recordChanges(part, lib); }
+/** Links an own part to an existing library part. It takes the library's name and anything it had left blank. Other values that differ stay, as flagged changes. */
+export function linkPart(part: Part, lib: LibraryPart): void {
+  for (const k of FACTS) if (k === 'name' || get(part, k) === null || (k === 'mass' && !(part.mass > 0))) put(part, k, get(lib, k));
+  // Specs fill in value by value, so a part that only had its kV picks up the resistance and limits too.
+  if (part.spec && lib.spec && part.spec.type === lib.spec.type) {
+    const own = part.spec as unknown as Record<string, unknown>, theirs = lib.spec as unknown as Record<string, unknown>, basis = { ...lib.spec.basis }, merged: Record<string, unknown> = { ...plain(theirs) };
+    for (const [k, v] of Object.entries(own)) if (k !== 'basis' && k !== 'type' && v !== undefined && !sameFact(v, theirs[k])) { merged[k] = v; basis[k] = basisOf(part.spec, k); }
+    if (Object.keys(basis).length) merged.basis = basis;
+    part.spec = merged as unknown as Spec;
+  }
+  part.library = { id: lib.id, changes: {} };
+  recordChanges(part, lib);
+}
 /** Moves this robot's changes into the library, for every robot that uses the part. */
 export function pushChanges(ws: Workspace, part: Part): void {
   const lib = libraryOf(ws, part);

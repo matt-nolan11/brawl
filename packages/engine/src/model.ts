@@ -18,9 +18,17 @@ export type SubsystemType = 'drive' | 'spinner' | 'flywheel' | 'lifter' | 'flipp
 export interface Subsystem { id: string; name: string; type: SubsystemType; scope: Scope; inputs: Inputs }
 
 export type MassSource = 'estimate' | 'cad' | 'weighed';
-export type Spec =
-  | { type: 'motor'; kv?: number; resistance?: number; maxCurrent?: number }
-  | { type: 'battery'; cells?: number; chemistry?: string; capacity?: number; cRating?: number };
+/** Where a number came from. It decides how far results are varied. */
+export type Basis = 'datasheet' | 'estimate' | 'measured';
+type Sourced = { basis?: Record<string, Basis> };
+/** A motor's own properties. Current is motor (phase) current and resistance is between two leads. */
+export type MotorSpec = Sourced & { type: 'motor'; kv?: number; resistance?: number; noLoadCurrent?: number; maxCurrent?: number };
+/** What the controller adds: its own current limit and resistance. Kept apart so a motor can be paired with any ESC. */
+export type EscSpec = Sourced & { type: 'esc'; maxCurrent?: number; resistance?: number };
+export type BatterySpec = Sourced & { type: 'battery'; cells?: number; chemistry?: string; capacity?: number; cRating?: number; resistance?: number };
+/** A kV printed on a motor is the maker's figure unless someone says otherwise. Anything else counts as an estimate until its source is given. */
+export const basisOf = (spec: Spec, field: string): Basis => spec.basis?.[field] ?? (field === 'kv' ? 'datasheet' : 'estimate');
+export type Spec = MotorSpec | EscSpec | BatterySpec;
 /** What a part is, wherever it is used. */
 export interface PartInfo {
   name: string; mass: number; massSource: MassSource;
@@ -60,7 +68,10 @@ export interface Entry {
   limitOverride?: number; tipSpeedLimit?: number;
   copies: number;
 }
-export interface Workspace { app: 'brawl'; version: 1; entries: Entry[]; library: LibraryPart[]; units: UnitPrefs }
+/** How far a value may be off, as a fraction. `assumed` is for BRAWL's own starting values. */
+export type Tolerances = Record<Basis | 'assumed', number>;
+export const TOLERANCES: Tolerances = { measured: 0.03, datasheet: 0.1, estimate: 0.25, assumed: 0.25 };
+export interface Workspace { app: 'brawl'; version: 1; entries: Entry[]; library: LibraryPart[]; units: UnitPrefs; tolerances?: Tolerances }
 
 export const FIXED_CATEGORIES = [['structure', 'Structure'], ['armor', 'Armor'], ['electronics', 'Electronics']] as const;
 export const WEAPONS: SubsystemType[] = ['spinner', 'lifter', 'flipper', 'hammer', 'crusher'];

@@ -51,7 +51,7 @@ export const writeWorkspace = (ws: Workspace): string => JSON.stringify({ ...ws,
 export function readWorkspace(data: unknown): Workspace {
   const d = data as Partial<Workspace>;
   if (d?.app !== 'brawl' || !Array.isArray(d.entries)) throw new Error('This is not BRAWL data.');
-  const library = readLibrary({ app: 'brawl', library: d.library ?? [] }), ws: Workspace = { app: 'brawl', version: 1, entries: d.entries.map((e) => readEntry(e, library)), library, units: d.units ?? {} };
+  const library = readLibrary({ app: 'brawl', library: d.library ?? [] }), ws: Workspace = { app: 'brawl', version: 1, entries: d.entries.map((e) => readEntry(e, library)), library, units: d.units ?? {}, ...(d.tolerances ? { tolerances: d.tolerances } : {}) };
   syncLibrary(ws);
   return ws;
 }

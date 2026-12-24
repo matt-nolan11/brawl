@@ -12,49 +12,75 @@ const pi2 = 2 * Math.PI;
 
 /* ---------- Traits: each input and metric is written once here and shared by every calculator that needs it ---------- */
 
-/** An electric motor through a reduction. */
+/** An electric motor and its ESC through a reduction. The motor's own properties and the ESC's limits are separate inputs, from separate parts. */
 const motor = (opts: { when?: (g: Getter) => boolean; countAssumed?: number } = {}): Trait => {
   const when = opts.when ? { when: opts.when } : {};
   return {
     inputs: [
+      { key: 'motorPart', label: 'Motor', kind: 'part', pick: 'motor', ...when },
+      { key: 'escPart', label: 'ESC', kind: 'part', pick: 'esc', ...when },
       { key: 'kv', label: 'Motor kV', kind: 'kv', from: { part: 'motor', field: 'kv' }, ...when },
       { key: 'ratio', label: 'Gear ratio', kind: 'number', assumed: 1, hint: 'Motor turns per output turn. Use 1 for a hub motor, or arithmetic such as 30/25.', min: 0, ...when },
-      { key: 'count', label: 'Motors', kind: 'number', assumed: opts.countAssumed ?? 1, min: 0, ...when },
+      { key: 'count', label: 'Motors', kind: 'number', assumed: opts.countAssumed ?? 1, from: { part: 'motor', field: 'qty' }, min: 0, ...when },
       { key: 'throttle', label: 'Throttle limit', kind: 'percent', assumed: 1, hint: 'Speed limit set in the ESC or transmitter.', min: 0, ...when },
-      { key: 'currentLimit', label: 'Current limit per motor', kind: 'current', from: { part: 'motor', field: 'maxCurrent' }, hint: 'The lower of the ESC and motor limits. Sets the available torque.', min: 0, ...when },
-      { key: 'resistance', label: 'Motor resistance', kind: 'resistance', from: { part: 'motor', field: 'resistance' }, optional: true, hint: 'Optional. Lets torque fall off as speed rises.', min: 0, ...when },
-      { key: 'efficiency', label: 'Gearing efficiency', kind: 'percent', assumed: 0.9, min: 0, ...when },
+      { key: 'efficiency', label: 'Gearing efficiency', kind: 'percent', assumed: 0.9, guess: true, hint: 'The whole gear train. More stages lose more.', min: 0, ...when },
+      { key: 'currentLimit', label: 'Motor current limit', kind: 'current', from: { part: 'motor', field: 'maxCurrent' }, hint: 'Per motor. Sets the available torque.', min: 0, ...when },
+      { key: 'escLimit', label: 'ESC current limit', kind: 'current', from: { part: 'esc', field: 'maxCurrent' }, optional: true, hint: 'Per motor. The lower of the two limits is used.', min: 0, ...when },
+      { key: 'resistance', label: 'Motor resistance', kind: 'resistance', from: { part: 'motor', field: 'resistance' }, optional: true, hint: 'Between two motor leads (phase to phase).', min: 0, ...when },
+      { key: 'escResistance', label: 'ESC resistance', kind: 'resistance', from: { part: 'esc', field: 'resistance' }, optional: true, min: 0, ...when },
+      { key: 'noLoadCurrent', label: 'No-load current', kind: 'current', from: { part: 'motor', field: 'noLoadCurrent' }, optional: true, hint: 'Current that only overcomes the motor’s own losses.', min: 0, ...when },
       { key: 'averageCurrent', label: 'Average battery current', kind: 'current', optional: true, hint: 'Measured or guessed over a match, for all motors here. Used for battery life.', min: 0, ...when },
     ],
     metrics: [
-      { key: 'motorSpeed', label: 'Motor speed', kind: 'spin', formula: 'kV × full-charge voltage', compute: (g) => (g('kv') * g.of('battery')('fullVoltage') * Math.PI) / 30, ...when },
-      { key: 'outputSpeed', label: 'Output speed', kind: 'spin', formula: 'motor speed ÷ gear ratio × throttle limit', compute: (g) => (g('motorSpeed') / g('ratio')) * g('throttle'), ...when },
+      { key: 'motorSpeed', label: 'Motor speed, ideal', kind: 'spin', formula: 'kV × full-charge voltage', compute: (g) => (g('kv') * g.of('battery')('fullVoltage') * Math.PI) / 30, ...when },
+      { key: 'outputSpeed', label: 'Output speed, no load', kind: 'spin', formula: 'kV × (voltage × throttle limit − no-load current × resistance) ÷ gear ratio', compute: (g) => motorModel(g).top, ...when },
       { key: 'torquePerAmp', label: 'Torque per amp', kind: 'torque', formula: '60 ÷ (2π × kV)', compute: (g) => 60 / (pi2 * g('kv')), ...when },
-      { key: 'peakCurrent', label: 'Peak current per motor', kind: 'current', formula: 'current limit, or voltage ÷ resistance if that is lower',
-        compute: (g) => { const stall = g.opt('resistance') ? g.of('battery')('fullVoltage') / g('resistance') : undefined; const limit = g.opt('currentLimit'); return stall === undefined ? g('currentLimit') : Math.min(stall, limit ?? Infinity); }, ...when },
-      { key: 'outputTorque', label: 'Peak output torque', kind: 'torque', formula: 'torque per amp × peak current × gear ratio × efficiency × motors', compute: (g) => torqueAt(g, 0), ...when },
+      { key: 'peakCurrent', label: 'Peak motor current, each', kind: 'current', formula: 'the lowest of the motor limit, the ESC limit, and voltage ÷ resistance', compute: (g) => motorModel(g).at(0).amps, limitedBy: (g) => motorModel(g).at(0).by, ...when },
+      { key: 'outputTorque', label: 'Peak output torque', kind: 'torque', formula: 'torque per amp × (peak current − no-load current) × gear ratio × efficiency × motors', compute: (g) => motorModel(g).at(0).torque, limitedBy: (g) => motorModel(g).at(0).by, ...when },
+      { key: 'peakBattery', label: 'Peak battery current', kind: 'current', formula: 'highest motor power ÷ battery voltage over the speed range, × motors. A drive stops at wheel slip', compute: (g) => { const m = motorModel(g), cap = g.type === 'drive' ? g.opt('slipCurrent') : undefined; let most = 0; for (let i = 0; i <= 200; i++) most = Math.max(most, m.at(m.top * Math.min(i / 200, 1 - 1e-6), cap).battery); return most; }, ...when },
     ],
+    check: (g) => [(!opts.when || opts.when(g)) && g.opt('kv') !== undefined && g.opt('resistance') === undefined && (g.opt('currentLimit') ?? g.opt('escLimit')) !== undefined && { level: 'note', text: 'No motor resistance yet, so torque stays at its peak right up to top speed. Results that depend on torque at speed are optimistic.' }],
   };
 };
-/** Output torque at an output speed: the current limit, then back-EMF where resistance is known. Falls to zero at top speed. */
-export function torqueAt(g: Getter, speed: number): number {
-  const top = g('outputSpeed');
-  if (speed >= top) return 0;
-  const v = g.of('battery')('fullVoltage'), r = g.opt('resistance'), limit = g.opt('currentLimit');
-  const available = r ? Math.max(0, (v * g('throttle') - (speed * g('ratio')) / ((g('kv') * Math.PI) / 30)) / r) : Infinity;
-  const amps = Math.min(available, limit ?? (r ? Infinity : g('currentLimit')));
-  return g('torquePerAmp') * amps * g('ratio') * g('efficiency') * g('count');
+export interface MotorPoint { /** Motor current, each. */ amps: number; /** At the output, all motors. */ torque: number; /** Drawn from the battery, all motors. */ battery: number; by: string }
+export interface MotorModel { /** No-load output speed. */ top: number; at: (speed: number, cap?: number) => MotorPoint; /** Output speed while carrying a motor current. */ speedAt: (amps: number) => number; perAmp: number }
+const VOLTAGE = 'voltage and motor resistance';
+/**
+ * Every motor-driven result comes from here, so a measured torque curve can later replace it in one place.
+ * Motor: speed = kV × (motor voltage − current × resistance), torque = torque per amp × (current − no-load current).
+ * ESC: an ideal step-down converter with a current limit and some resistance, so battery current = motor current × duty.
+ * Battery: voltage drops by its resistance × battery current. Other subsystems' draw is not included.
+ */
+export function motorModel(g: Getter): MotorModel {
+  const b = g.of('battery'), v = b('fullVoltage'), rb = b.opt('resistance') ?? 0, known = g.opt('resistance') !== undefined, r = (g.opt('resistance') ?? 0) + (g.opt('escResistance') ?? 0);
+  const kv = (g('kv') * Math.PI) / 30, idle = g.opt('noLoadCurrent') ?? 0, duty = g('throttle'), n = g('count'), ratio = g('ratio'), perAmp = (g('efficiency') * ratio * n) / kv;
+  const own = g.opt('currentLimit'), esc = g.opt('escLimit'), limit = Math.min(own ?? Infinity, esc ?? Infinity), name = (esc ?? Infinity) < (own ?? Infinity) ? 'ESC current limit' : 'motor current limit';
+  // At full duty the battery's resistance is seen through the ESC, by every motor at once.
+  const total = r + n * rb * duty * duty, speedAt = (amps: number) => ((v * duty - amps * total) * kv) / ratio;
+  return {
+    top: speedAt(idle), speedAt, perAmp,
+    at: (speed, cap = Infinity) => {
+      // Without a limit or a resistance there is no way to know the torque, so ask for the limit.
+      if (limit === Infinity && !known) g('currentLimit');
+      const emf = (speed * ratio) / kv, room = v * duty - emf, free = room <= 0 ? 0 : total > 0 ? room / total : Infinity, amps = Math.min(free, limit, cap), volts = emf + amps * r, sag = n * rb * amps;
+      const d = sag > 0 ? (v - Math.sqrt(Math.max(0, v * v - 4 * sag * volts))) / (2 * sag) : volts / v;
+      return { amps, torque: perAmp * Math.max(0, amps - idle), battery: d * amps * n, by: amps === cap ? 'tire grip' : amps === limit ? name : VOLTAGE };
+    },
+  };
 }
-/** Seconds to bring an inertia from rest to a share of top speed, with drag that grows with speed squared. */
-function spinUp(g: Getter, inertia: number, share: number, dragAtTop = 0): number {
-  const top = g('outputSpeed'), n = 400, step = (top * share) / n;
-  let t = 0;
+/** Adds up time by what was limiting, and names the longest. */
+const tally = () => { const time = new Map<string, number>(); return { add: (by: string, t: number) => time.set(by, (time.get(by) ?? 0) + t), most: () => [...time].sort((a, b) => b[1] - a[1])[0]?.[0] }; };
+/** Brings an inertia from rest to a share of top speed, with drag that grows with speed squared. */
+function spinUp(g: Getter, inertia: number, share: number, dragAtTop = 0): { time: number; by?: string | undefined } {
+  const m = motorModel(g), n = 400, step = (m.top * share) / n, by = tally();
+  let time = 0;
   for (let i = 0; i < n; i++) {
-    const w = (i + 0.5) * step, torque = torqueAt(g, w) - dragAtTop * (w / top) ** 2;
-    if (torque <= 0) return Infinity;
-    t += (inertia * step) / torque;
+    const w = (i + 0.5) * step, p = m.at(w), torque = p.torque - dragAtTop * (w / m.top) ** 2;
+    if (torque <= 0) return { time: Infinity };
+    const dt = (inertia * step) / torque;
+    time += dt; by.add(p.by, dt);
   }
-  return t;
+  return { time, by: by.most() };
 }
 
 const SHAPES: [string, string][] = [['cad', 'Enter it from CAD'], ['disk', 'Estimate: solid disk or drum'], ['ring', 'Estimate: ring or shell'], ['bar', 'Estimate: bar']];
@@ -107,31 +133,32 @@ const isTank = (g: Getter) => g.text('layout') !== 'x45';
 const pneumatic = (g: Getter) => g.text('source') !== 'spring';
 const ATM = 101325;
 
-export interface SwingResult { time: number; speed: number; reached: boolean }
+export interface SwingResult { time: number; speed: number; by?: string | undefined; end?: string | undefined }
 /** Swings a hammer from rest through its angle, ignoring gravity. */
 export function swing(g: Getter): SwingResult {
-  const total = g('swingAngle'), j = g('armInertia'), top = g('outputSpeed'), n = 4000;
-  // Equal steps in speed squared keep the start, where the arm is slow, accurate.
-  let w2 = 0, t = 0;
-  const da = total / n;
+  const m = motorModel(g), total = g('swingAngle'), j = g('armInertia'), n = 1500, da = total / n, by = tally();
+  // Equal steps in angle, working in speed squared, keep the start accurate while the arm is slow.
+  let w2 = 0, time = 0;
   for (let i = 0; i < n; i++) {
-    const w = Math.sqrt(w2), torque = torqueAt(g, w), next = Math.min(top * top, w2 + (2 * torque * da) / j), mean = (w + Math.sqrt(next)) / 2;
-    if (mean <= 0) return { time: Infinity, speed: 0, reached: false };
-    t += da / mean; w2 = next;
+    const w = Math.sqrt(w2), p = m.at(w), next = Math.min(m.top * m.top, w2 + (2 * p.torque * da) / j), mean = (w + Math.sqrt(next)) / 2;
+    if (mean <= 0) return { time: Infinity, speed: 0 };
+    time += da / mean; by.add(p.by, da / mean); w2 = next;
   }
-  return { time: t, speed: Math.sqrt(w2), reached: true };
+  // An arm that reached top speed gains nothing more from torque.
+  const full = w2 >= m.top * m.top * 0.9999;
+  return { time, speed: Math.sqrt(w2), by: by.most(), end: full ? 'motor speed and gearing' : by.most() };
 }
-/** Straight-line launch from rest, limited by grip and by motor torque. */
-export function sprint(g: Getter): { time: number; speed: number } {
-  const m = g.mass(), grip = g('tractionForce'), r = g('wheelDiameter') / 2, distance = g('distance'), top = g('groundSpeed'), dt = 0.001;
-  const layout = isTank(g) ? 1 : Math.SQRT2;
+/** Straight-line launch from rest, limited by grip and by the motors. */
+export function sprint(g: Getter): { time: number; speed: number; by?: string | undefined } {
+  const m = motorModel(g), mass = g.mass(), grip = g('tractionForce'), r = g('wheelDiameter') / 2, distance = g('distance'), dt = 0.001, layout = isTank(g) ? 1 : Math.SQRT2, top = m.top * r * layout, by = tally();
   let v = 0, x = 0, t = 0;
   while (x < distance && t < 60) {
-    const push = Math.min(grip, torqueAt(g, v / layout / r) / r / layout);
-    v = Math.min(top, v + (push / m) * dt); x += v * dt; t += dt;
+    const p = m.at(v / layout / r), drive = p.torque / r / layout;
+    v = Math.min(top, v + (Math.min(grip, drive) / mass) * dt); x += v * dt; t += dt;
+    by.add(drive > grip ? 'tire grip' : p.by, dt);
     if (v === 0) return { time: Infinity, speed: 0 };
   }
-  return { time: t, speed: v };
+  return { time: t, speed: v, by: by.most() };
 }
 
 /* ---------- Gyro ---------- */
@@ -161,7 +188,7 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
     ],
   }, motor({ countAssumed: 2 }), {
     inputs: [
-      { key: 'friction', label: 'Tire grip (friction)', kind: 'number', assumed: 0.8, min: 0 },
+      { key: 'friction', label: 'Tire grip (friction)', kind: 'number', assumed: 0.8, guess: true, min: 0 },
       { key: 'drivenShare', label: 'Weight on driven wheels', kind: 'percent', assumed: 1, min: 0 },
       { key: 'downforce', label: 'Magnet downforce', kind: 'force', assumed: 0, min: 0 },
       { key: 'distance', label: 'Sprint distance', kind: 'length', assumed: 8 * 0.3048, min: 0 },
@@ -171,9 +198,9 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
       { key: 'turnRate', label: 'Top turn rate', kind: 'turn', formula: '2 × wheel surface speed ÷ track, spinning in place. × √2 for a square 45° layout', compute: (g) => (g('outputSpeed') * g('wheelDiameter')) / g('track') * (isTank(g) ? 1 : Math.SQRT2) },
       { key: 'tractionForce', label: 'Grip limit', kind: 'force', formula: 'friction × (weight on driven wheels + magnet downforce), ÷ √2 for wheels at 45°', compute: (g) => (g('friction') * (g.mass() * G * g('drivenShare') + g('downforce'))) / (isTank(g) ? 1 : Math.SQRT2) },
       { key: 'motorForce', label: 'Motor push limit', kind: 'force', formula: 'peak wheel torque ÷ wheel radius', compute: (g) => g('outputTorque') / (g('wheelDiameter') / 2) / (isTank(g) ? 1 : Math.SQRT2) },
-      { key: 'pushForce', label: 'Pushing force', kind: 'force', formula: 'the lower of grip limit and motor push limit', compute: (g) => Math.min(g('tractionForce'), g('motorForce')) },
-      { key: 'slipCurrent', label: 'Current at wheel slip, per motor', kind: 'current', formula: 'grip limit × wheel radius ÷ (torque per amp × ratio × efficiency × motors)', compute: (g) => (g('tractionForce') * g('wheelDiameter')) / 2 * (isTank(g) ? 1 : Math.SQRT2) / (g('torquePerAmp') * g('ratio') * g('efficiency') * g('count')) },
-      { key: 'sprintTime', label: 'Sprint time', kind: 'time', formula: 'stepped launch from rest, limited by grip and torque', compute: (g) => sprint(g).time },
+      { key: 'pushForce', label: 'Pushing force', kind: 'force', formula: 'the lower of grip limit and motor push limit', compute: (g) => Math.min(g('tractionForce'), g('motorForce')), limitedBy: (g) => (g('tractionForce') < g('motorForce') ? 'tire grip' : motorModel(g).at(0).by) },
+      { key: 'slipCurrent', label: 'Current at wheel slip, per motor', kind: 'current', formula: 'grip limit × wheel radius ÷ (torque per amp × ratio × efficiency × motors) + no-load current', compute: (g) => (g('tractionForce') * g('wheelDiameter')) / 2 * (isTank(g) ? 1 : Math.SQRT2) / motorModel(g).perAmp + (g.opt('noLoadCurrent') ?? 0) },
+      { key: 'sprintTime', label: 'Sprint time', kind: 'time', formula: 'stepped launch from rest, limited by grip and torque', compute: (g) => sprint(g).time, limitedBy: (g) => sprint(g).by },
       { key: 'sprintSpeed', label: 'Speed at the end of the sprint', kind: 'speed', formula: 'same launch', compute: (g) => sprint(g).speed },
     ],
     check: (g) => [(g.opt('motorForce') ?? Infinity) < (g.opt('tractionForce') ?? 0) && { level: 'warn', text: 'The motors reach their current limit before the wheels slip, so a pushing match can stall them.' }],
@@ -187,7 +214,7 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
       { key: 'dragPower', label: 'Power to hold full speed', kind: 'power', optional: true, hint: 'Optional, from a wattmeter. Adds air drag to spin-up time.', min: 0 },
     ],
     metrics: [
-      { key: 'spinUpTime', label: 'Spin-up time to 90%', kind: 'time', formula: 'MOI × speed step ÷ (motor torque − drag), added up', compute: (g) => spinUp(g, g('inertia'), 0.9, (g.opt('dragPower') ?? 0) / g('outputSpeed')) },
+      { key: 'spinUpTime', label: 'Spin-up time to 90%', kind: 'time', formula: 'MOI × speed step ÷ (motor torque − drag), added up', compute: (g) => spinUp(g, g('inertia'), 0.9, (g.opt('dragPower') ?? 0) / g('outputSpeed')).time, limitedBy: (g) => spinUp(g, g('inertia'), 0.9, (g.opt('dragPower') ?? 0) / g('outputSpeed')).by },
       { key: 'bite', label: 'Maximum bite', kind: 'length', formula: 'drive top speed × time between teeth', compute: (g) => (g.of('drive')('groundSpeed') * pi2) / g('outputSpeed') / g('teeth') },
     ],
   }),
@@ -236,15 +263,11 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
       { key: 'cgBehind', label: 'Your CG behind your front support', kind: 'length', min: 0 },
     ],
     metrics: [
-      { key: 'tipForce', label: 'Maximum tip force', kind: 'force', formula: 'peak output torque ÷ arm length', compute: (g) => g('outputTorque') / g('armLength') },
+      { key: 'tipForce', label: 'Maximum tip force', kind: 'force', formula: 'peak output torque ÷ arm length', compute: (g) => g('outputTorque') / g('armLength'), limitedBy: (g) => motorModel(g).at(0).by },
       { key: 'load', label: 'Load on the tip', kind: 'force', formula: 'opponent weight × share carried', compute: (g) => (g.opt('opponent') ?? g.classLimit()) * G * g('loadShare') },
       { key: 'margin', label: 'Force margin', kind: 'number', formula: 'maximum tip force ÷ load', compute: (g) => g('tipForce') / g('load') },
-      { key: 'loadCurrent', label: 'Current per motor under load', kind: 'current', formula: 'load torque ÷ (torque per amp × ratio × efficiency × motors)', compute: (g) => (g('load') * g('armLength')) / (g('torquePerAmp') * g('ratio') * g('efficiency') * g('count')) },
-      { key: 'liftTime', label: 'Lift time under load', kind: 'time', formula: 'lift angle ÷ loaded speed. Loaded speed includes resistance when it is known', compute: (g) => {
-        if (g('margin') < 1) return NaN;
-        const r = g.opt('resistance') ?? 0, sag = (g('loadCurrent') * r) / (g.of('battery')('fullVoltage') * g('throttle'));
-        return g('liftAngle') / (g('outputSpeed') * Math.max(0, 1 - sag));
-      } },
+      { key: 'loadCurrent', label: 'Current per motor under load', kind: 'current', formula: 'load torque ÷ (torque per amp × ratio × efficiency × motors) + no-load current', compute: (g) => (g('load') * g('armLength')) / motorModel(g).perAmp + (g.opt('noLoadCurrent') ?? 0) },
+      { key: 'liftTime', label: 'Lift time under load', kind: 'time', formula: 'lift angle ÷ output speed at the load current. Leaves out the moment it takes to get moving', compute: (g) => (g('margin') < 1 ? NaN : g('liftAngle') / motorModel(g).speedAt(g('loadCurrent'))), limitedBy: () => 'motor speed and gearing' },
       { key: 'tipLoad', label: 'Load that tips you forward', kind: 'force', formula: 'your weight × CG distance ÷ tip distance', compute: (g) => (g.mass() * G * g('cgBehind')) / g('reach') },
     ],
     check: (g) => [(g.opt('margin') ?? 9) < 1 && { level: 'fail', text: 'Not enough torque to lift this load.' }, (g.opt('tipLoad') ?? Infinity) < (g.opt('load') ?? 0) && { level: 'fail', text: 'You tip forward before the opponent lifts.' }],
@@ -263,7 +286,7 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
       { key: 'stiffness', label: 'Spring rate', kind: 'stiffness', when: (g) => !pneumatic(g), min: 0 },
       { key: 'compressed', label: 'Compression when cocked', kind: 'length', when: (g) => !pneumatic(g), min: 0 },
       { key: 'released', label: 'Compression after firing', kind: 'length', assumed: 0, when: (g) => !pneumatic(g), min: 0 },
-      { key: 'transfer', label: 'Energy that reaches the opponent', kind: 'percent', assumed: 0.4, hint: 'Depends on valves, linkage and contact. Tune it to a test flip.', min: 0 },
+      { key: 'transfer', label: 'Energy that reaches the opponent', kind: 'percent', assumed: 0.4, guess: true, hint: 'Depends on valves, linkage and contact. Tune it to a test flip.', min: 0 },
       { key: 'opponent', label: 'Opponent weight', kind: 'mass', optional: true, hint: 'Blank uses your class limit.', min: 0 },
     ],
     metrics: [
@@ -294,9 +317,9 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
     ],
     metrics: [
       { key: 'armInertia', label: 'Swinging MOI', kind: 'inertia', formula: 'head mass × length² + arm mass × length² ÷ 3', compute: (g) => (g('headMass') + g('armMass') / 3) * g('armLength') ** 2 },
-      { key: 'swingTime', label: 'Swing time', kind: 'time', formula: 'stepped swing from rest, gravity ignored', compute: (g) => swing(g).time },
+      { key: 'swingTime', label: 'Swing time', kind: 'time', formula: 'stepped swing from rest, gravity ignored', compute: (g) => swing(g).time, limitedBy: (g) => swing(g).by },
       { key: 'impactSpeed', label: 'Head speed at impact', kind: 'speed', formula: 'arm speed × length', compute: (g) => swing(g).speed * g('armLength') },
-      { key: 'impactEnergy', label: 'Impact energy', kind: 'energy', formula: '½ × swinging MOI × arm speed²', compute: (g) => 0.5 * g('armInertia') * swing(g).speed ** 2 },
+      { key: 'impactEnergy', label: 'Impact energy', kind: 'energy', formula: '½ × swinging MOI × arm speed²', compute: (g) => 0.5 * g('armInertia') * swing(g).speed ** 2, limitedBy: (g) => swing(g).end },
       { key: 'kickback', label: 'Kickback vs. your weight', kind: 'percent', formula: 'peak torque ÷ (your weight × support distance). Over 100% rocks the body', compute: (g) => g('outputTorque') / (g.mass() * G * g('supportDistance')) },
     ],
     check: (g) => [(g.opt('kickback') ?? 0) > 1 && { level: 'warn', text: 'The swing torque is enough to rock your robot instead of only swinging the arm.' }],
@@ -307,7 +330,7 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
   }, motor({ when: (g) => g.text('actuator') === 'screw' }), {
     inputs: [
       { key: 'lead', label: 'Screw lead per turn', kind: 'length', when: (g) => g.text('actuator') === 'screw', min: 0 },
-      { key: 'screwEfficiency', label: 'Screw efficiency', kind: 'percent', assumed: 0.3, hint: 'Low for sliding-thread screws, high for ball screws.', when: (g) => g.text('actuator') === 'screw', min: 0 },
+      { key: 'screwEfficiency', label: 'Screw efficiency', kind: 'percent', assumed: 0.3, guess: true, hint: 'Low for sliding-thread screws, high for ball screws.', when: (g) => g.text('actuator') === 'screw', min: 0 },
       { key: 'hydraulicPressure', label: 'Hydraulic pressure', kind: 'pressure', when: (g) => g.text('actuator') !== 'screw', min: 0 },
       { key: 'bore', label: 'Cylinder bore', kind: 'length', when: (g) => g.text('actuator') !== 'screw', min: 0 },
       { key: 'pumpFlow', label: 'Pump flow', kind: 'flow', when: (g) => g.text('actuator') !== 'screw', min: 0 },
@@ -320,7 +343,7 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
     ],
     metrics: [
       { key: 'actuatorForce', label: 'Actuator force', kind: 'force', formula: 'screw: 2π × torque × efficiency ÷ lead. Hydraulic: pressure × piston area', compute: (g) => g.text('actuator') === 'screw' ? (pi2 * g('outputTorque') * g('screwEfficiency')) / g('lead') : (g('hydraulicPressure') * Math.PI * g('bore') ** 2) / 4 },
-      { key: 'bestForce', label: 'Highest tip force', kind: 'force', formula: 'actuator force × moment arm ÷ jaw length, best point in the stroke', compute: (g) => peak(g, Math.max) },
+      { key: 'bestForce', label: 'Highest tip force', kind: 'force', formula: 'actuator force × moment arm ÷ jaw length, best point in the stroke', compute: (g) => peak(g, Math.max), limitedBy: (g) => (g.text('actuator') === 'screw' ? motorModel(g).at(0).by : undefined) },
       { key: 'worstForce', label: 'Lowest tip force', kind: 'force', formula: 'same, worst point in the stroke', compute: (g) => peak(g, Math.min) },
       { key: 'closeTime', label: 'Closing time, no load', kind: 'time', formula: 'stroke ÷ actuator speed', compute: (g) => Math.abs(g('endLength') - g('startLength')) / (g.text('actuator') === 'screw' ? (g('outputSpeed') / pi2) * g('lead') : g('pumpFlow') / ((Math.PI * g('bore') ** 2) / 4)) },
       { key: 'tipPressure', label: 'Pressure under the tip', kind: 'pressure', formula: 'highest tip force ÷ contact area', compute: (g) => g('bestForce') / ((Math.PI * g('tipDiameter') ** 2) / 4) },
@@ -334,6 +357,7 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
       { key: 'chemistry', label: 'Chemistry', kind: 'choice', options: Object.entries(CHEMISTRY).map(([k, c]): [string, string] => [k, c.label]), from: { part: 'battery', field: 'chemistry' }, assumed: 'lipo' },
       { key: 'capacity', label: 'Capacity', kind: 'charge', from: { part: 'battery', field: 'capacity' }, hint: 'Total, if packs are in parallel.', min: 0 },
       { key: 'cRating', label: 'Continuous C rating', kind: 'number', from: { part: 'battery', field: 'cRating' }, optional: true, min: 0 },
+      { key: 'resistance', label: 'Pack resistance', kind: 'resistance', from: { part: 'battery', field: 'resistance' }, optional: true, hint: 'The whole pack, with its wiring. Many chargers show it. Makes voltage sag under load.', min: 0 },
       { key: 'usable', label: 'Usable capacity', kind: 'percent', assumed: 0.8, min: 0 },
       { key: 'match', label: 'Match length', kind: 'time', assumed: 180, min: 0 },
     ],
@@ -344,10 +368,10 @@ export const TYPES: Record<SubsystemType | 'battery' | 'gyro', CalcType> = {
       { key: 'average', label: 'Average current', kind: 'current', formula: 'sum of the averages entered in each subsystem', compute: (g) => { const t = electric(g).reduce((s, x) => s + (x.opt('averageCurrent') ?? 0), 0); if (!t) return g.all()[0] ? electric(g)[0]!('averageCurrent') : NaN; return t; } },
       { key: 'runtime', label: 'Run time', kind: 'time', formula: 'usable capacity ÷ average current', compute: (g) => (g('capacity') * g('usable')) / g('average') },
       { key: 'used', label: 'Pack used in a match', kind: 'percent', formula: 'average current × match length ÷ capacity', compute: (g) => (g('average') * g('match')) / g('capacity') },
-      { key: 'peakTotal', label: 'Peak current, everything at its limit', kind: 'current', formula: 'sum of peak current × motors', compute: (g) => { const list = electric(g); if (!list.length) return NaN; return list.reduce((s, x) => s + x('peakCurrent') * x('count'), 0); } },
+      { key: 'peakTotal', label: 'Peak battery current, all at once', kind: 'current', formula: 'sum of each subsystem’s peak battery current', compute: (g) => { const list = electric(g); if (!list.length) return NaN; return list.reduce((s, x) => s + x('peakBattery'), 0); } },
       { key: 'ratedCurrent', label: 'Pack continuous rating', kind: 'current', formula: 'C rating × capacity in amp-hours', compute: (g) => (g('cRating') * g('capacity')) / 3600 },
     ],
-    check: (g) => [(g.opt('used') ?? 0) > g('usable') && { level: 'fail', text: 'The pack runs out before the match ends.' }, (g.opt('peakTotal') ?? 0) > (g.opt('ratedCurrent') ?? Infinity) && { level: 'warn', text: 'Everything at full current would exceed the pack’s continuous rating.' }],
+    check: (g) => [(g.opt('used') ?? 0) > g('usable') && { level: 'fail', text: 'The pack runs out before the match ends.' }, (g.opt('peakTotal') ?? 0) > (g.opt('ratedCurrent') ?? Infinity) && { level: 'warn', text: 'Everything peaking at once would exceed the pack’s continuous rating.' }],
   }),
   other: compose('Other', 'Tracks weight only.', []),
 };

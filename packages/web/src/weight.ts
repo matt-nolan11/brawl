@@ -1,4 +1,4 @@
-import { FIXED_CATEGORIES, TYPES, FACT_LABELS, baseline, buildMargins, buildWeight, duplicateBuild, changedFacts, fromSI, inScope, libraryOf, linkPart, outdatedChange, pushChanges, recordChanges, resetFact, samePart, saveAsStandard, unlinkPart, usesOf, newBuild, newId, partInBuild, partMass, removeBuild, round, show as showValue, toGet, unitFor, type Fact, type Kind, type LibraryPart, type Part, type PartInfo, type Scope, type Spec, type SubsystemType } from '@brawl/engine';
+import { FIXED_CATEGORIES, TYPES, FACT_LABELS, baseline, basisOf, buildMargins, buildWeight, duplicateBuild, changedFacts, fromSI, inScope, libraryOf, linkPart, outdatedChange, pushChanges, recordChanges, resetFact, samePart, saveAsStandard, unlinkPart, usesOf, newBuild, newId, partInBuild, partMass, removeBuild, round, show as showValue, toGet, unitFor, type Basis, type Fact, type Kind, type LibraryPart, type Part, type PartInfo, type Scope, type Spec, type SubsystemType } from '@brawl/engine';
 import { h, svg, type Child } from './dom.ts';
 import { build, change, entry, robot, show, ui, ws } from './state.ts';
 import { button, choiceField, numberField, removeButton, textField, tick } from './fields.ts';
@@ -49,21 +49,28 @@ function shopping(): HTMLElement {
       rows.length > 0 && h('ul', { class: 'parts' }, rows.map(({ r, p, n }) => h('li', { 'data-key': p.id }, h('div', { class: 'part' }, h('span', { class: 'part-name' }, p.name, h('small', {}, [e.robots.length > 1 && r.name, p.material, p.source].filter(Boolean).join(' · '))), h('span'), h('span', { class: 'num strong' }, round(n))))))));
 }
 
-const SPECS: [string, string][] = [['', 'None'], ['motor', 'Motor'], ['battery', 'Battery']];
+const BASES: [Basis, string][] = [['estimate', 'Estimate'], ['datasheet', 'Datasheet'], ['measured', 'Measured']];
+const SPECS: [string, string][] = [['', 'None'], ['motor', 'Motor'], ['battery', 'Battery'], ['esc', 'ESC']];
 /** The facts a robot part and a library part share. */
 export function infoFields(p: PartInfo, id: string, o: { locked?: boolean; tag?: (k: Fact) => Child; after?: () => void } = {}): HTMLElement[] {
   const after = o.after ?? (() => {}), more = (k: Fact) => ({ disabled: o.locked, tag: o.tag?.(k) });
   const s = p.spec, set = (patch: Record<string, unknown>) => { p.spec = { ...p.spec, ...patch } as Spec; for (const k of Object.keys(p.spec)) if ((p.spec as unknown as Record<string, unknown>)[k] === undefined) delete (p.spec as unknown as Record<string, unknown>)[k]; after(); };
+  /** A spec value with a note of where it came from, which sets how far results are varied. */
+  const sourced = (k: 'kv' | 'maxCurrent' | 'resistance' | 'noLoadCurrent', label: string, kind: Kind, hint?: string) => {
+    const v = (s as unknown as Record<string, number | undefined>)[k], basis = basisOf(s!, k);
+    return numberField({ id: `${id}-${s!.type}-${k}`, disabled: o.locked, label, kind, value: v, min: 0, hint, set: (n) => set({ [k]: n }), tag: v === undefined ? null : h('select', { class: 'basis', disabled: o.locked, 'aria-label': `${label} comes from`, onchange: (e: Event) => { const to = (e.target as HTMLSelectElement).value as Basis; change(() => set({ basis: { ...s!.basis, [k]: to } })); } }, BASES.map(([b, t]) => h('option', { value: b, selected: b === basis }, t))) });
+  };
   const opt = (k: 'material' | 'source' | 'link' | 'notes') => (v: string) => { if (v.trim()) p[k] = v; else delete p[k]; after(); };
   return [
     h('div', { class: 'fields', 'data-key': 'basics' }, textField({ id: `${id}-name`, label: 'Name', value: p.name, required: true, wide: true, ...more('name'), set: (v) => { p.name = v; after(); } }),
       numberField({ id: `${id}-mass`, label: 'Weight each', kind: 'mass', value: p.mass || undefined, min: 0, ...more('mass'), set: (v) => { p.mass = v ?? 0; after(); } }),
       choiceField({ id: `${id}-from`, label: 'Weight comes from', value: p.massSource, options: [['estimate', 'Estimate'], ['cad', 'CAD'], ['weighed', 'Scale']], ...more('massSource'), set: (v) => { p.massSource = v as PartInfo['massSource']; after(); } })),
     h('div', { class: 'fields', 'data-key': 'spec' }, choiceField({ id: `${id}-spec`, label: 'Electrical spec', value: s?.type ?? '', options: SPECS, hint: s ? 'Calculators use these values automatically.' : undefined, set: (v) => { if (v) p.spec = { type: v } as Spec; else delete p.spec; after(); }, ...more('spec') }),
-      ...(s?.type === 'motor' ? [numberField({ id: `${id}-kv`, disabled: o.locked, label: 'kV', kind: 'kv', value: s.kv, min: 0, set: (v) => set({ kv: v }) }), numberField({ id: `${id}-amp`, disabled: o.locked, label: 'Current limit', kind: 'current', value: s.maxCurrent, min: 0, hint: 'The lower of the motor and its ESC.', set: (v) => set({ maxCurrent: v }) }), numberField({ id: `${id}-res`, disabled: o.locked, label: 'Resistance', kind: 'resistance', value: s.resistance, min: 0, set: (v) => set({ resistance: v }) })] : []),
+      ...(s?.type === 'motor' ? [sourced('kv', 'kV', 'kv'), sourced('maxCurrent', 'Current limit', 'current', 'What the motor can take for a match.'), sourced('resistance', 'Resistance', 'resistance', 'Between two leads (phase to phase), not per phase.'), sourced('noLoadCurrent', 'No-load current', 'current', 'Often listed as Io.')] : []),
+      ...(s?.type === 'esc' ? [sourced('maxCurrent', 'Current limit', 'current', 'Per motor.'), sourced('resistance', 'Resistance', 'resistance', 'Optional.')] : []),
       ...(s?.type === 'battery' ? [numberField({ id: `${id}-cells`, disabled: o.locked, label: 'Cells in series', kind: 'number', value: s.cells, min: 1, set: (v) => set({ cells: v }) }),
         choiceField({ id: `${id}-chem`, disabled: o.locked, label: 'Chemistry', value: s.chemistry ?? 'lipo', options: TYPES.battery.inputs.find((i) => i.key === 'chemistry')!.options!, set: (v) => set({ chemistry: v }) }),
-        numberField({ id: `${id}-cap`, disabled: o.locked, label: 'Capacity', kind: 'charge', value: s.capacity, min: 0, set: (v) => set({ capacity: v }) }), numberField({ id: `${id}-c`, disabled: o.locked, label: 'Continuous C rating', kind: 'number', value: s.cRating, min: 0, set: (v) => set({ cRating: v }) })] : [])),
+        numberField({ id: `${id}-cap`, disabled: o.locked, label: 'Capacity', kind: 'charge', value: s.capacity, min: 0, set: (v) => set({ capacity: v }) }), numberField({ id: `${id}-c`, disabled: o.locked, label: 'Continuous C rating', kind: 'number', value: s.cRating, min: 0, set: (v) => set({ cRating: v }) }), sourced('resistance', 'Pack resistance', 'resistance', 'The whole pack. Many chargers show it.')] : [])),
     h('details', { class: 'more', 'data-key': 'more', open: !!(p.material || p.source || p.link || p.notes) }, h('summary', {}, 'Material, source and notes'), h('div', { class: 'fields' }, textField({ id: `${id}-mat`, ...more('material'), label: 'Material', value: p.material, set: opt('material') }), textField({ id: `${id}-src`, ...more('source'), label: 'Source', value: p.source, set: opt('source') }),
       textField({ id: `${id}-link`, ...more('link'), label: 'Link', value: p.link, type: 'url', wide: true, set: opt('link') }), textField({ id: `${id}-notes`, ...more('notes'), label: 'Notes', value: p.notes, wide: true, set: opt('notes') })), p.link && /^https?:\/\//i.test(p.link) ? h('p', {}, h('a', { href: p.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open link')) : null),
   ];
@@ -76,7 +83,10 @@ export function scopeFields(x: { scope: Scope }, what: string): HTMLElement {
     h('div', { class: 'ticks' }, r.builds.map((b) => tick(b.name, inScope(s, b.id), () => { s.builds = s.builds.includes(b.id) ? s.builds.filter((i) => i !== b.id) : [...s.builds, b.id]; }))));
 }
 const factText = (k: Fact, v: unknown): string => (v === null || v === undefined || v === '' ? 'blank' : k === 'mass' ? val(v as number, 'mass') : k === 'massSource' ? ({ estimate: 'Estimate', cad: 'CAD', weighed: 'Scale' } as Record<string, string>)[v as string]! : k === 'spec' ? specText(v as Spec) : String(v));
-const specText = (s: Spec): string => [s.type, ...(s.type === 'motor' ? [s.kv && `${round(s.kv)} kV`, s.maxCurrent && `${round(s.maxCurrent)} A`, s.resistance && val(s.resistance, 'resistance')] : [s.cells && `${s.cells}S`, s.capacity && val(s.capacity, 'charge'), s.cRating && `${s.cRating}C`])].filter(Boolean).join(' ');
+const specText = (s: Spec): string => {
+  const basis = (k: string) => (s.basis?.[k] ? ` ${s.basis[k]}` : ''), amps = 'maxCurrent' in s && s.maxCurrent ? `${round(s.maxCurrent)} A${basis('maxCurrent')}` : '', ohms = s.resistance ? `${val(s.resistance, 'resistance')}${basis('resistance')}` : '';
+  return [s.type === 'esc' ? 'ESC' : s.type, ...(s.type === 'motor' ? [s.kv && `${round(s.kv)} kV${basis('kv')}`, amps, ohms, s.noLoadCurrent && `${round(s.noLoadCurrent)} A no load${basis('noLoadCurrent')}`] : s.type === 'esc' ? [amps, ohms] : [s.cells && `${s.cells}S`, s.capacity && val(s.capacity, 'charge'), s.cRating && `${s.cRating}C`, ohms])].filter(Boolean).join(', ');
+};
 export const changeText = (k: Fact, from: unknown, to: unknown) => `${FACT_LABELS[k]}: ${factText(k, from)} → ${factText(k, to)}`;
 function linkPanel(p: Part, lib: LibraryPart): HTMLElement {
   const robots = new Set(usesOf(ws, lib.id).map((u) => u.robot.id)).size, changed = changedFacts(p), open = ui.unlocked === p.id;
@@ -99,7 +109,7 @@ export function partDialog(id: string): [string, Child[]] | null {
     home && ['spinner', 'flywheel'].includes(home.type) ? tick(`Spins with the ${home.name.toLowerCase()}`, !!p.spins, (v) => { if (v) p.spins = true; else delete p.spins; }, 'Counts toward its spinning mass.') : null,
     scopeFields(p, 'this part'), tick('Count this part', p.enabled, (v) => { p.enabled = v; }, 'Turn off to keep a part on file without its weight.'),
     h('div', { class: 'actions foot' }, lib ? null : twin ? button(`Link to “${twin.name}” in your library`, () => change(() => linkPart(p, twin)), 'main') : button('Save as standard', () => change(() => { saveAsStandard(ws, p); }), 'main'),
-      button('Duplicate', () => change(() => { const c = { ...structuredClone(p), id: newId() }; if (!c.library) c.name = `${p.name} copy`; r.parts.splice(r.parts.indexOf(p) + 1, 0, c); ui.dialog = { kind: 'part', id: c.id }; })), removeButton(`rm-${p.id}`, 'Delete part', () => { r.parts = r.parts.filter((x) => x !== p); ui.dialog = null; })),
+      button('Duplicate', () => change(() => { const c = { ...structuredClone(p), id: newId() }; if (!c.library) c.name = `${p.name} copy`; r.parts.splice(r.parts.indexOf(p) + 1, 0, c); ui.dialog = { kind: 'part', id: c.id }; })), !lib && !twin && ws.library.length > 0 && h('select', { 'aria-label': 'Link to a library part', onchange: (ev: Event) => { const l = ws.library.find((x) => x.id === (ev.target as HTMLSelectElement).value); if (l) change(() => linkPart(p, l)); } }, h('option', { value: '' }, 'Link to a library part'), [...ws.library].sort((a, b) => a.name.localeCompare(b.name)).map((l) => h('option', { value: l.id }, l.name))), removeButton(`rm-${p.id}`, 'Delete part', () => { r.parts = r.parts.filter((x) => x !== p); ui.dialog = null; })),
   ]];
 }
 export function pickDialog(category: string): [string, Child[]] {

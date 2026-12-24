@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CLASSES, adoptEntry, changedFacts, deleteLibraryPart, factsOf, linkPart, mergeLibrary, outdatedChange, pushChanges, readFile, readWorkspace, recordChanges, resetFact, reviseLibraryPart, saveAsStandard, syncLibrary, writeWorkspace, Evaluation, G, baseline, buildWeight, cloneEntry, crusherStroke, duplicateBuild, entryLimit, exampleMultibot, exampleVert, fromSI, newBuild, newEntry, newId, only, parseNumber, partsCsv, readEntry, robotLimit, show, toGet, toSI, weighIn, writeEntry, type Entry, type Inputs, type Kind, type Part, type Subsystem, type SubsystemType, type Workspace, removeBuild } from '@brawl/engine';
+import { CLASSES, motorModel, newLibraryPart, adoptEntry, changedFacts, deleteLibraryPart, factsOf, linkPart, mergeLibrary, outdatedChange, pushChanges, readFile, readWorkspace, recordChanges, resetFact, reviseLibraryPart, saveAsStandard, syncLibrary, writeWorkspace, Evaluation, G, baseline, buildWeight, cloneEntry, crusherStroke, duplicateBuild, entryLimit, exampleMultibot, exampleVert, fromSI, newBuild, newEntry, newId, only, parseNumber, partsCsv, readEntry, robotLimit, show, toGet, toSI, weighIn, writeEntry, type Entry, type Inputs, type Kind, type Part, type Subsystem, type SubsystemType, type Workspace, removeBuild } from '@brawl/engine';
 
 const near = (a: number, b: number, rel = 1e-3) => assert.ok(Math.abs(a - b) <= Math.abs(b) * rel, `${a} is not close to ${b}`);
 const part = (category: string, name: string, qty: number, grams: number, more: Partial<Part> = {}): Part => ({ id: newId(), name, category, qty, mass: grams / 1000, massSource: 'weighed', enabled: true, scope: baseline(), ...more });
@@ -109,7 +109,7 @@ test('values come from build, then input, then part, then assumption', () => {
   const read = () => { const ev = new Evaluation(r, r.builds[0]!, 1), n = ev.node('spinner')!; return ev.resolve(n, ev.type(n).inputs.find((i) => i.key === 'kv')!); };
   assert.deepEqual([read().value, read().origin], [1400, 'part']); sub.inputs.kv = 1500; assert.equal(read().value, 1500); r.builds[0]!.inputs[sub.id] = { kv: 1600 }; assert.deepEqual([read().value, read().origin], [1600, 'build']);
 });
-test('says what is missing', () => { const { ev } = bot('spinner', {}); const m = ev().metrics(ev().node('spinner')!).find((x) => x.def.key === 'energy')!; assert.match(m.needs!, /moi|motor kv/i); });
+test('says what is missing', () => { const { ev } = bot('spinner', {}); const m = ev().metrics(ev().node('spinner')!).find((x) => x.def.key === 'energy')!; assert.match(m.needs!, /MOI|motor kV/); });
 
 test('builds add, remove and swap baseline parts', () => {
   const e = newEntry('B'), r = e.robots[0]!, a = r.builds[0]!, b = newBuild('Big wheel'); r.builds.push(b);
@@ -178,4 +178,46 @@ test('numbers accept arithmetic', () => {
   assert.equal(parseNumber('2.87/2'), 1.435); near(parseNumber('28.5*15/8')!, 53.4375); assert.equal(parseNumber('=(1+2)*3'), 9); assert.equal(parseNumber('-4'), -4); assert.equal(parseNumber('1,360.8'), 1360.8);
   for (const bad of ['', 'abc', '2+', '1/0', '(2', '2 kg']) assert.equal(parseNumber(bad), undefined);
   assert.equal(show(0.0595, 'mass'), '59.5 g'); assert.equal(show(0.5, 'percent'), '50%');
+});
+
+const M = { kv: 1000, resistance: 0.05, noLoadCurrent: 1.5, currentLimit: 40, efficiency: 1, radius: 0.05, inertiaIn: 2e-4 }, KV = (1000 * Math.PI) / 30;
+test('motor model: no-load speed, corner and stall match hand equations', () => {
+  const m = motorModel(bot('spinner', M, { spin: 300 }).g()), V = 16.8;
+  near(m.top, KV * (V - 1.5 * 0.05)); near(m.at(0).amps, 40); near(m.at(0).torque, (40 - 1.5) / KV); assert.match(m.at(0).by, /motor current/);
+  const corner = KV * (V - 40 * 0.05); near(m.at(corner * 0.999).amps, 40); const p = m.at(corner * 1.05); near(p.amps, (V - (corner * 1.05) / KV) / 0.05); assert.match(p.by, /voltage/); assert.ok(Math.abs(m.at(m.top).torque) < 1e-9);
+});
+test('motor model: battery power equals motor power, with sag', () => {
+  const { g } = bot('spinner', { ...M, count: 2 }, { spin: 300, battery: { cells: 4, chemistry: 'lipo', resistance: 0.02 } }), m = motorModel(g());
+  for (const f of [0, 0.3, 0.7, 0.9]) { const w = m.top * f, p = m.at(w), bus = 16.8 - 0.02 * p.battery; near(p.battery * bus, 2 * p.amps * (w / KV + p.amps * 0.05)); assert.ok(p.battery <= 2 * p.amps + 1e-9); }
+  near(m.top, KV * (16.8 - 1.5 * (0.05 + 2 * 0.02)));
+});
+test('the lower of motor and ESC limits applies, and is named', () => {
+  const p = (escLimit: number) => motorModel(bot('spinner', { ...M, escLimit }, { spin: 300 }).g()).at(0);
+  near(p(25).amps, 25); assert.match(p(25).by, /ESC/); near(p(60).amps, 40); assert.match(p(60).by, /motor/);
+});
+test('motor and ESC parts are tied to subsystems; quantity is the motor count', () => {
+  const { r, sub, g, ev } = bot('spinner', { radius: 0.05, inertiaIn: 2e-4 }, { spin: 300 });
+  const a = part(sub.id, 'Motor A', 2, 90, { spec: { type: 'motor', kv: 1000, maxCurrent: 40, basis: { kv: 'measured' } } }), b = part('structure', 'Motor B', 1, 90, { spec: { type: 'motor', kv: 2000, maxCurrent: 30 } }), c = part('electronics', 'ESC', 1, 9, { spec: { type: 'esc', maxCurrent: 20 } });
+  r.parts.push(a, b, c); assert.equal(g()('kv'), 1000); assert.equal(g()('count'), 2); assert.equal(g().opt('escLimit'), undefined);
+  sub.inputs.motorPart = b.id; sub.inputs.escPart = c.id; assert.equal(g()('kv'), 2000); assert.equal(g()('count'), 1); assert.equal(g()('peakCurrent'), 20);
+  b.enabled = false; assert.equal(g()('kv'), 1000); const n = ev().node('spinner')!, kv = ev().type(n).inputs.find((i) => i.key === 'kv')!; assert.deepEqual(ev().doubt(n, kv), { basis: 'measured', by: 0.03 });
+});
+test('ranges: independent errors combine, and the biggest cause is named', () => {
+  const { r, sub, ev } = bot('spinner', { radius: 0.05, inertiaIn: 2e-4 }, { spin: 300 }), motorPart = part(sub.id, 'Motor', 1, 90, { spec: { type: 'motor', kv: 1000, maxCurrent: 40, basis: { kv: 'datasheet', maxCurrent: 'estimate' } } }); r.parts.push(motorPart);
+  const e = ev(), n = e.node('spinner')!, v = e.getter(n), t = e.range(n, 'outputTorque')!, en = e.range(n, 'energy')!;
+  // Torque is current × 0.9 ÷ kV, with current ±25%, efficiency 0.9 to 1.0 or 0.675, and kV ±10%.
+  const up = Math.hypot(0.25, 1 / 0.9 - 1, 1 / 0.9 - 1), down = Math.hypot(0.25, 0.25, 1 - 1 / 1.1);
+  near(t.high, v('outputTorque') * (1 + up)); near(t.low, v('outputTorque') * (1 - down)); near(en.high, v('energy') * 1.21); assert.equal(en.most, 'motor kV');
+  motorPart.spec!.basis = { kv: 'measured', maxCurrent: 'measured' }; sub.inputs.efficiency = 0.9; const x = ev(), k = x.node('spinner')!; near(x.range(k, 'outputTorque')!.high, v('outputTorque') * (1 + Math.hypot(0.03, 1 / 0.97 - 1)));
+  sub.inputs.kv = 1000; assert.equal(ev().range(ev().node('spinner')!, 'energy'), undefined);
+});
+test('lifter speed under load follows the motor curve', () => {
+  const { g } = bot('lifter', { kv: 1000, ratio: 200, currentLimit: 20, resistance: 0.1, noLoadCurrent: 1, efficiency: 1, armLength: 0.15 }), s = g();
+  const amps = (s('load') * 0.15) / (200 / KV) + 1; near(s('loadCurrent'), amps); near(s('liftTime'), (Math.PI / 4) / ((KV * (16.8 - amps * 0.1)) / 200));
+});
+test('linking to a library part fills blanks and flags real differences', () => {
+  const ws = space(), p = part('structure', 'Weapon Motor', 1, 92), lib = newLibraryPart({ name: 'BA 2320', mass: 0.0925, massSource: 'estimate', spec: { type: 'motor', kv: 1860 } }); ws.library.push(lib); linkPart(p, lib);
+  assert.equal(p.name, 'BA 2320'); assert.deepEqual(p.spec, lib.spec); assert.deepEqual(changedFacts(p), ['mass', 'massSource']);
+  const q = (kv: number) => { const x = part('structure', 'q', 1, 92.5, { massSource: 'estimate', spec: { type: 'motor', kv } }); linkPart(x, full); return x; }, full = newLibraryPart({ name: 'BA', mass: 0.0925, massSource: 'estimate', spec: { type: 'motor', kv: 1860, resistance: 0.02, basis: { kv: 'datasheet', resistance: 'datasheet' } } });
+  assert.deepEqual(changedFacts(q(1860)), []); assert.deepEqual(q(1900).spec, { type: 'motor', kv: 1900, resistance: 0.02, basis: { kv: 'datasheet', resistance: 'datasheet' } }); assert.deepEqual(changedFacts(q(1900)), ['spec']);
 });

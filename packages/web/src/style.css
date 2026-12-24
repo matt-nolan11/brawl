@@ -85,3 +85,5 @@ dialog { width: min(42rem, 100vw - 2rem); max-height: min(88vh, 88dvh); padding:
 }
 .changed, .part-name small.changed { color: var(--gold); } input:disabled, select:disabled { opacity: .75; border-style: dashed; cursor: not-allowed; }
 .link-panel { background: var(--navy); padding: 1rem; border-radius: 3px; border: 1px solid var(--gold); } .link-panel > * + * { margin-top: .8rem; } .changes, .history { list-style: none; padding: 0; } .changes li { display: flex; justify-content: space-between; gap: 1rem; align-items: start; border-top: 1px solid var(--rule); padding: .4rem 0; } .changes span > small, .history b, .history span { display: block; } .history li + li { margin-top: .7rem; }
+.results .range, .results .why { font: 400 .8125rem/1.4 'IBM Plex Sans', sans-serif; color: var(--soft); } .results .range { color: var(--cream); } td .range { display: block; } .issue.note { border-color: var(--edge); }
+select.basis { font-size: .8125rem; min-height: 1.7rem; padding: 0 .3rem; background: none; border-color: var(--rule); }

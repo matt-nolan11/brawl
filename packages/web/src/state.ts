@@ -22,7 +22,7 @@ export function start(): void {
 export const entry = (): Entry => ws.entries.find((e) => e.id === ui.entry) ?? ws.entries[0]!;
 export const robot = (): Robot => { const e = entry(); return e.robots.find((r) => r.id === ui.robot) ?? e.robots[0]!; };
 export const build = (): Build => lineupBuild(entry(), robot());
-export const evaluation = (): Evaluation => new Evaluation(robot(), build(), robotLimit(entry(), robot()));
+export const evaluation = (): Evaluation => new Evaluation(robot(), build(), robotLimit(entry(), robot()), ws.tolerances);
 
 let render = () => {};
 export const onRender = (fn: () => void) => { render = fn; };
