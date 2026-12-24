@@ -1,9 +1,10 @@
-import { FIXED_CATEGORIES, partInBuild, partMass, toGet, type Entry, type LibraryPart, type Part, type PartInfo, type Workspace } from './model.ts';
+import { FIXED_CATEGORIES, partInBuild, partMass, toGet, type Entry, type LibraryPart, type Workspace } from './model.ts';
+import { FACT_LABELS, changedFacts, packEntry, syncLibrary } from './library.ts';
 import { TYPES } from './subsystems.ts';
 import { CLASSES, RULESETS } from './rules.ts';
 
 /** Checks a file before it is used, so a damaged one is refused with a reason instead of half loading. */
-export function readEntry(data: unknown): Entry {
+export function readEntry(data: unknown, library: LibraryPart[] = []): Entry {
   const fail = (why: string): never => { throw new Error(`This is not a usable BRAWL file: ${why}.`); };
   const obj = (v: unknown, what: string): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : fail(`${what} is missing`));
   const list = (v: unknown, what: string): unknown[] => (Array.isArray(v) ? v : fail(`${what} is missing`));
@@ -23,57 +24,58 @@ export function readEntry(data: unknown): Entry {
     const homes = new Set<string>(FIXED_CATEGORIES.map(([id]) => id));
     for (const s0 of list(r.subsystems, `${name}'s subsystems`)) { const s = obj(s0, 'a subsystem'); homes.add(text(s.id, 'a subsystem id')); text(s.name, 'a subsystem name'); if (!(String(s.type) in TYPES)) fail(`${String(s.name)} has an unknown type`); scope(s.scope); obj(s.inputs, 'subsystem inputs'); }
     for (const p0 of list(r.parts, `${name}'s parts`)) {
-      const p = obj(p0, 'a part'); text(p.id, 'a part id'); text(p.name, 'a part name'); scope(p.scope);
-      if (typeof p.mass !== 'number' || typeof p.qty !== 'number') fail(`${String(p.name)} has no weight or quantity`);
-      if (!homes.has(p.category as string)) fail(`${String(p.name)} belongs to a category that does not exist`);
+      const p = obj(p0, 'a part'); text(p.id, 'a part id'); scope(p.scope);
+      const link = p.library as { id?: unknown } | undefined, lib = link ? library.find((l) => l.id === link.id) : undefined, label = String(p.name ?? lib?.name ?? 'A part');
+      if (link) { if (!lib) fail(`${label} links to a library part that is not in the file`); obj((link as Record<string, unknown>).changes, 'the list of part changes'); }
+      else { text(p.name, 'a part name'); if (typeof p.mass !== 'number') fail(`${label} has no weight`); }
+      if (typeof p.qty !== 'number') fail(`${label} has no quantity`);
+      if (!homes.has(p.category as string)) fail(`${label} belongs to a category that does not exist`);
     }
     obj(r.inputs, `${name}'s inputs`);
   }
   obj(e.lineup, 'the lineup');
   return structuredClone(e) as unknown as Entry;
 }
-export const writeEntry = (entry: Entry): string => JSON.stringify({ app: 'brawl', version: 1, entry }, null, 2);
+/** A saved robot carries the library parts it links to, so it opens anywhere. */
+export function writeEntry(entry: Entry, library: LibraryPart[]): string {
+  const used = new Set(entry.robots.flatMap((r) => r.parts.map((p) => p.library?.id)));
+  return JSON.stringify({ app: 'brawl', version: 1, entry: packEntry(entry), library: library.filter((l) => used.has(l.id)) }, null, 2);
+}
+/** Reads a saved robot and fills in its linked parts from the library parts in the same file. */
+export function readFile(data: unknown): { entry: Entry; library: LibraryPart[] } {
+  const library = Array.isArray((data as { library?: unknown } | null)?.library) ? readLibrary(data) : [], entry = readEntry(data, library);
+  syncLibrary({ app: 'brawl', version: 1, entries: [entry], library, units: {} });
+  return { entry, library };
+}
+export const writeWorkspace = (ws: Workspace): string => JSON.stringify({ ...ws, entries: ws.entries.map(packEntry) });
+export function readWorkspace(data: unknown): Workspace {
+  const d = data as Partial<Workspace>;
+  if (d?.app !== 'brawl' || !Array.isArray(d.entries)) throw new Error('This is not BRAWL data.');
+  const library = readLibrary({ app: 'brawl', library: d.library ?? [] }), ws: Workspace = { app: 'brawl', version: 1, entries: d.entries.map((e) => readEntry(e, library)), library, units: d.units ?? {} };
+  syncLibrary(ws);
+  return ws;
+}
 
 export function readLibrary(data: unknown): LibraryPart[] {
   const d = data as { app?: string; library?: unknown };
   if (d?.app !== 'brawl' || !Array.isArray(d.library)) throw new Error('This is not a BRAWL library file.');
-  for (const p of d.library as Partial<LibraryPart>[]) if (!p || typeof p.name !== 'string' || !p.name || typeof p.mass !== 'number' || typeof p.id !== 'string') throw new Error('This library file has a part without a name, id or weight.');
+  for (const p of d.library as Partial<LibraryPart>[]) if (!p || typeof p.name !== 'string' || !p.name || typeof p.mass !== 'number' || typeof p.id !== 'string' || typeof p.revision !== 'number' || !Array.isArray(p.history)) throw new Error('This library file has a part without a name, id, weight or history.');
   return structuredClone(d.library) as LibraryPart[];
 }
 export const writeLibrary = (library: LibraryPart[]): string => JSON.stringify({ app: 'brawl', version: 1, library }, null, 2);
 
-const info = (p: PartInfo): PartInfo => JSON.parse(JSON.stringify({ name: p.name, mass: p.mass, massSource: p.massSource, material: p.material, source: p.source, link: p.link, notes: p.notes, spec: p.spec })) as PartInfo;
-/** Saves a part as standard. Saving a part that came from the library makes a new revision of it. */
-export function saveToLibrary(ws: Workspace, part: Part, newId: () => string): LibraryPart {
-  const known = ws.library.find((l) => l.id === part.library?.id) ?? ws.library.find((l) => l.name.toLowerCase() === part.name.toLowerCase());
-  if (known) {
-    const same = JSON.stringify(info(known)) === JSON.stringify(info(part));
-    if (!same) { for (const k of Object.keys(known)) if (k !== 'id' && k !== 'revision') delete (known as unknown as Record<string, unknown>)[k]; Object.assign(known, info(part), { revision: known.revision + 1 }); }
-    part.library = { id: known.id, revision: known.revision };
-    return known;
-  }
-  const saved: LibraryPart = { ...info(part), id: newId(), revision: 1 };
-  ws.library.push(saved); part.library = { id: saved.id, revision: 1 };
-  return saved;
-}
-/** Copies a library part's facts onto a part. The robot keeps its copy until this is called again. */
-export function applyLibrary(part: Part, lib: LibraryPart): void {
-  for (const k of ['material', 'source', 'link', 'notes', 'spec'] as const) delete part[k];
-  Object.assign(part, info(lib), { library: { id: lib.id, revision: lib.revision } });
-}
-export const libraryUpdate = (ws: Workspace, part: Part): LibraryPart | undefined => { const l = ws.library.find((x) => x.id === part.library?.id); return l && l.revision > (part.library?.revision ?? 0) ? l : undefined; };
-
 /** Parts list for a spreadsheet: one row per part, one column per build. */
-export function partsCsv(entry: Entry): string {
+export function partsCsv(entry: Entry, library: LibraryPart[] = []): string {
   // A leading = + - or @ would run as a formula in a spreadsheet.
   const cell = (v: string | number | undefined) => { let s = String(v ?? ''); if (typeof v === 'string' && /^[=+\-@\t]/.test(s)) s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
+  const lib = (id?: string) => { const l = library.find((x) => x.id === id); return l ? `${l.name} (rev ${l.revision})` : ''; };
   const rows: (string | number | undefined)[][] = [];
   for (const r of entry.robots) {
-    rows.push(['Robot', 'Part', 'Category', 'Quantity', 'Weight each (g)', 'Weight total (g)', 'Weight from', 'Material', 'Source', 'Link', 'Have', 'To get', 'Notes', ...r.builds.map((b) => b.name)]);
+    rows.push(['Robot', 'Part', 'Category', 'Quantity', 'Weight each (g)', 'Weight total (g)', 'Weight from', 'Material', 'Source', 'Link', 'Have', 'To get', 'Notes', 'Library part', 'Changed for this robot', ...r.builds.map((b) => b.name)]);
     const home = (id: string) => FIXED_CATEGORIES.find((c) => c[0] === id)?.[1] ?? r.subsystems.find((s) => s.id === id)?.name ?? '';
     const g = (kg: number) => Number((kg * 1000).toFixed(3));
-    for (const p of r.parts) rows.push([r.name, p.name, home(p.category), p.qty, g(p.mass), g(partMass(p)), p.massSource, p.material, p.source, p.link, p.have ?? 0, p.enabled ? toGet(entry, r, p) : 0, p.notes, ...r.builds.map((b) => (partInBuild(r, p, b.id) ? 'x' : ''))]);
-    rows.push([r.name, 'Total (g)', '', '', '', '', '', '', '', '', '', '', '', ...r.builds.map((b) => g(r.parts.filter((p) => partInBuild(r, p, b.id)).reduce((t, p) => t + partMass(p), 0)))], []);
+    for (const p of r.parts) rows.push([r.name, p.name, home(p.category), p.qty, g(p.mass), g(partMass(p)), p.massSource, p.material, p.source, p.link, p.have ?? 0, p.enabled ? toGet(entry, r, p) : 0, p.notes, lib(p.library?.id), changedFacts(p).map((k) => FACT_LABELS[k]).join('; '), ...r.builds.map((b) => (partInBuild(r, p, b.id) ? 'x' : ''))]);
+    rows.push([r.name, 'Total (g)', '', '', '', '', '', '', '', '', '', '', '', '', '', ...r.builds.map((b) => g(r.parts.filter((p) => partInBuild(r, p, b.id)).reduce((t, p) => t + partMass(p), 0)))], []);
   }
   return rows.map((r) => r.map(cell).join(',')).join('\r\n');
 }

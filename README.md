@@ -8,7 +8,8 @@
 - **Builds** that share a baseline, then add, remove or swap parts and whole subsystems
 - **Calculators** for drive, spinners, gyro lift, flywheels, lifters, flippers, hammers, crushers and batteries
 - **Rules** for SPARC, NHRL and BattleBots, from 150 g to 250 lb, with locomotion bonuses and multibots
-- **Your own parts library**, a list of parts to get, and CSV export
+- **A parts library** that robots link to: edit a part once and every robot follows, with flagged changes where one robot differs
+- A list of parts to get, and CSV export
 
 ## Setup
 
@@ -31,7 +32,8 @@ To publish, set Settings > Pages > Source to GitHub Actions. Every push to `main
 | `subsystems.ts` | Every input and formula, written once as reusable pieces (motor, rotor) and combined into calculators |
 | `calc.ts` | Works out values on demand: this build's value, then the shared one, then a part's spec, then an assumption |
 | `rules.ts` | Weight classes, rulesets and the weigh-in check |
-| `files.ts` | Saved files, the parts library and CSV |
+| `library.ts` | Links from robot parts to library parts, flagged changes and revision history |
+| `files.ts` | Saved files and CSV |
 | `units.ts` | Units and arithmetic in number fields. Everything is stored in SI |
 
 `packages/web` is the page, with no framework.
@@ -59,4 +61,4 @@ The rulebook always wins, and events often change it.
 
 ## Shared parts library (planned)
 
-A library export is a JSON file of parts, each with an id and revision. The plan is to keep an approved set in this repository: people propose parts by pull request, tests check the format, and merging approves them.
+A library export is a JSON file of parts, each with an id, revision and history. The plan is to keep an approved set in this repository: people propose parts by pull request, tests check the format, and merging approves them.

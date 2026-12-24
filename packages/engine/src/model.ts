@@ -21,12 +21,19 @@ export type MassSource = 'estimate' | 'cad' | 'weighed';
 export type Spec =
   | { type: 'motor'; kv?: number; resistance?: number; maxCurrent?: number }
   | { type: 'battery'; cells?: number; chemistry?: string; capacity?: number; cRating?: number };
-/** What a part is, wherever it is used. A library part is this plus an id and a revision. */
+/** What a part is, wherever it is used. */
 export interface PartInfo {
   name: string; mass: number; massSource: MassSource;
   material?: string; source?: string; link?: string; notes?: string; spec?: Spec;
 }
-export interface LibraryPart extends PartInfo { id: string; revision: number }
+type FactName = keyof PartInfo;
+export interface LibraryPart extends PartInfo {
+  id: string; revision: number; created: string;
+  /** Every later edit: what it was and what it became. */
+  history: { revision: number; date: string; changes: Partial<Record<FactName, { from: unknown; to: unknown }>> }[];
+}
+/** A robot's link to a library part. Only what this robot does differently is stored, beside the library value it replaced. */
+export interface LibraryLink { id: string; changes: Partial<Record<FactName, { to: unknown; from: unknown; date: string }>>; reason?: string }
 export interface Part extends PartInfo {
   id: string;
   /** structure, armor, electronics or a subsystem id. Each part has one home, so totals add up. */
@@ -35,7 +42,7 @@ export interface Part extends PartInfo {
   /** Turns with the weapon or flywheel, so it counts toward spinning mass. */
   spins?: boolean;
   have?: number;
-  library?: { id: string; revision: number };
+  library?: LibraryLink;
 }
 export type Locomotion = 'wheeled' | 'shuffler' | 'nontraditional' | 'walker';
 export interface Robot {
@@ -88,9 +95,11 @@ export function buildWeight(robot: Robot, buildId: string): BuildWeight {
 }
 export const lineupBuild = (entry: Entry, robot: Robot): Build => robot.builds.find((b) => b.id === entry.lineup[robot.id]) ?? robot.builds[0]!;
 
-/** How many to buy. Rows with the same name and weight are one part sharing one stock. */
+/** Rows for the same thing share one stock: the same library part, or the same name and weight. */
+export const samePart = (a: Part, b: Part): boolean => (a.library || b.library ? a.library?.id === b.library?.id : a.name === b.name && a.mass === b.mass);
+/** How many to buy. */
 export function toGet(entry: Entry, robot: Robot, part: Part): number {
-  const same = robot.parts.filter((p) => p.enabled && p.name === part.name && p.mass === part.mass);
+  const same = robot.parts.filter((p) => p.enabled && samePart(p, part));
   const need = same.reduce((t, p) => t + p.qty, 0) * entry.copies, have = Math.max(0, ...same.map((p) => p.have ?? 0));
   return Math.max(0, need - have);
 }

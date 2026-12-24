@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CLASSES, Evaluation, G, baseline, buildWeight, cloneEntry, crusherStroke, duplicateBuild, entryLimit, exampleMultibot, exampleVert, fromSI, libraryUpdate, newBuild, newEntry, newId, only, parseNumber, partsCsv, readEntry, robotLimit, saveToLibrary, applyLibrary, show, toGet, toSI, weighIn, writeEntry, type Entry, type Inputs, type Kind, type Part, type Subsystem, type SubsystemType, type Workspace, removeBuild } from '@brawl/engine';
+import { CLASSES, adoptEntry, changedFacts, deleteLibraryPart, factsOf, linkPart, mergeLibrary, outdatedChange, pushChanges, readFile, readWorkspace, recordChanges, resetFact, reviseLibraryPart, saveAsStandard, syncLibrary, writeWorkspace, Evaluation, G, baseline, buildWeight, cloneEntry, crusherStroke, duplicateBuild, entryLimit, exampleMultibot, exampleVert, fromSI, newBuild, newEntry, newId, only, parseNumber, partsCsv, readEntry, robotLimit, show, toGet, toSI, weighIn, writeEntry, type Entry, type Inputs, type Kind, type Part, type Subsystem, type SubsystemType, type Workspace, removeBuild } from '@brawl/engine';
 
 const near = (a: number, b: number, rel = 1e-3) => assert.ok(Math.abs(a - b) <= Math.abs(b) * rel, `${a} is not close to ${b}`);
 const part = (category: string, name: string, qty: number, grams: number, more: Partial<Part> = {}): Part => ({ id: newId(), name, category, qty, mass: grams / 1000, massSource: 'weighed', enabled: true, scope: baseline(), ...more });
@@ -141,15 +141,38 @@ test('weigh-in flags', () => {
   const w = weighIn(p).find((c) => /material/.test(c.text))!; assert.match(w.detail!, /Body.*Wedge/); assert.doesNotMatch(w.detail!, /Lid \(/);
 });
 test('files round-trip, copies are independent, damage is refused', () => {
-  const e = exampleVert(), back = readEntry(JSON.parse(writeEntry(e))); assert.deepEqual(back, e);
+  const e = exampleVert(), back = readEntry(JSON.parse(writeEntry(e, []))); assert.deepEqual(back, e);
   const c = cloneEntry(e, 'Copy'); near(buildWeight(c.robots[0]!, c.robots[0]!.builds[1]!.id).total, buildWeight(e.robots[0]!, e.robots[0]!.builds[1]!.id).total); assert.notEqual(c.robots[0]!.parts[0]!.id, e.robots[0]!.parts[0]!.id); assert.ok(c.lineup[c.robots[0]!.id]);
-  assert.throws(() => readEntry({ app: 'brawl', entry: { id: 'x', name: 'y' } }), /ruleset/); const bad = JSON.parse(writeEntry(e)); bad.entry.robots[0].parts[0].category = 'nope'; assert.throws(() => readEntry(bad), /category/);
+  assert.throws(() => readEntry({ app: 'brawl', entry: { id: 'x', name: 'y' } }), /ruleset/); const bad = JSON.parse(writeEntry(e, [])); bad.entry.robots[0].parts[0].category = 'nope'; assert.throws(() => readEntry(bad), /category/);
   e.robots[0]!.parts[0]!.name = '=1+1'; assert.match(partsCsv(e), /'=1\+1/);
 });
-test('library: robots keep their copy until updated', () => {
-  const ws: Workspace = { app: 'brawl', version: 1, entries: [], library: [], units: {} }, a = part('structure', 'Motor', 1, 60), b = part('structure', 'x', 1, 1);
-  const saved = saveToLibrary(ws, a, newId); applyLibrary(b, saved); assert.equal(b.mass, 0.06);
-  a.mass = 0.0595; saveToLibrary(ws, a, newId); assert.equal(b.mass, 0.06); assert.equal(libraryUpdate(ws, b)?.revision, 2); applyLibrary(b, libraryUpdate(ws, b)!); assert.equal(b.mass, 0.0595); assert.equal(libraryUpdate(ws, b), undefined); assert.equal(ws.library.length, 1);
+const space = (): Workspace => ({ app: 'brawl', version: 1, entries: [newEntry('A'), newEntry('B')], library: [], units: {} });
+test('library edits reach every linked robot; changes on one robot are flagged and kept', () => {
+  const ws = space(), [ra, rb] = ws.entries.map((e) => e.robots[0]!) as [Entry['robots'][0], Entry['robots'][0]], a = part('structure', 'Motor', 1, 60, { spec: { type: 'motor', kv: 2500 } }); ra.parts.push(a);
+  const lib = saveAsStandard(ws, a), b = part('structure', 'x', 1, 1); linkPart(b, lib); resetFact(b, 'name'); resetFact(b, 'mass'); resetFact(b, 'spec'); rb.parts.push(b); syncLibrary(ws); assert.equal(b.name, 'Motor'); assert.equal(b.mass, 0.06);
+  b.mass = 0.055; recordChanges(b, lib, '2026-12-01'); assert.deepEqual(b.library!.changes.mass, { to: 0.055, from: 0.06, date: '2026-12-01' });
+  const before = factsOf(lib), base = { revision: lib.revision, history: lib.history }; lib.mass = 0.0595; lib.material = 'Steel'; reviseLibraryPart(lib, before, base, '2026-12-02'); syncLibrary(ws);
+  assert.equal(a.mass, 0.0595); assert.equal(a.material, 'Steel'); assert.equal(b.mass, 0.055); assert.equal(b.material, 'Steel'); assert.ok(outdatedChange(b, lib, 'mass'));
+  assert.deepEqual(lib.history, [{ revision: 2, date: '2026-12-02', changes: { mass: { from: 0.06, to: 0.0595 }, material: { from: null, to: 'Steel' } } }]);
+  near(buildWeight(ra, ra.builds[0]!.id).total, 0.0595);
+  delete b.material; recordChanges(b, lib); syncLibrary(ws); assert.equal(b.material, undefined); assert.deepEqual(changedFacts(b), ['mass', 'material']);
+  resetFact(b, 'material'); pushChanges(ws, b); syncLibrary(ws); assert.equal(a.mass, 0.055); assert.equal(lib.revision, 3); assert.deepEqual(changedFacts(b), []);
+  deleteLibraryPart(ws, lib.id); syncLibrary(ws); assert.equal(a.mass, 0.055); assert.equal(a.library, undefined);
+});
+test('saved data holds links and changes, not copied values', () => {
+  const ws = space(), r = ws.entries[0]!.robots[0]!, a = part('structure', 'Motor', 2, 60); r.parts.push(a); const lib = saveAsStandard(ws, a); a.mass = 0.05; recordChanges(a, lib, '2026-12-01');
+  const saved = JSON.parse(writeWorkspace(ws)).entries[0].robots[0].parts[0]; assert.equal('mass' in saved || 'name' in saved, false); assert.equal(saved.library.changes.mass.to, 0.05);
+  assert.deepEqual(readWorkspace(JSON.parse(writeWorkspace(ws))), ws);
+  const file = readFile(JSON.parse(writeEntry(ws.entries[0]!, ws.library))); assert.equal(file.entry.robots[0]!.parts[0]!.mass, 0.05); assert.equal(file.library.length, 1);
+  assert.throws(() => readEntry(JSON.parse(writeEntry(ws.entries[0]!, []))), /not in the file/);
+  assert.match(partsCsv(ws.entries[0]!, ws.library), /Motor \(rev 1\),Weight/);
+});
+test('opening a file never changes your library, and flags what differs', () => {
+  const theirs = space(), a = part('structure', 'Motor', 1, 60); theirs.entries[0]!.robots[0]!.parts.push(a); saveAsStandard(theirs, a); const text = writeEntry(theirs.entries[0]!, theirs.library);
+  const empty = space(); let f = readFile(JSON.parse(text)); assert.deepEqual(adoptEntry(empty, f.entry, f.library), { added: 1, differing: 0 });
+  empty.library[0]!.mass = 0.07; f = readFile(JSON.parse(text)); const copy = cloneEntry(f.entry, 'C'); assert.deepEqual(adoptEntry(empty, copy, f.library), { added: 0, differing: 1 });
+  const p = empty.entries.at(-1)!.robots[0]!.parts[0]!; assert.equal(p.mass, 0.06); assert.equal(p.library!.changes.mass!.from, 0.07); assert.equal(empty.library[0]!.mass, 0.07);
+  assert.deepEqual(mergeLibrary(empty, [{ ...theirs.library[0]!, revision: 5, mass: 0.08 }]), { added: 0, updated: 1 }); assert.equal(empty.entries[2]!.robots[0]!.parts[0]!.mass, 0.08); assert.equal(p.mass, 0.06);
 });
 test('numbers accept arithmetic', () => {
   assert.equal(parseNumber('2.87/2'), 1.435); near(parseNumber('28.5*15/8')!, 53.4375); assert.equal(parseNumber('=(1+2)*3'), 9); assert.equal(parseNumber('-4'), -4); assert.equal(parseNumber('1,360.8'), 1360.8);
