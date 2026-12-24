@@ -1,0 +1,1 @@
+{ "name": "@brawl/web", "version": "0.1.0", "private": true, "type": "module", "scripts": { "dev": "vite", "build": "vite build" }, "dependencies": { "@brawl/engine": "0.1.0", "@fontsource/ibm-plex-sans": "^5.3.1", "@fontsource/ibm-plex-sans-condensed": "^5.3.1" }, "devDependencies": { "vite": "^8.4.5" } }
